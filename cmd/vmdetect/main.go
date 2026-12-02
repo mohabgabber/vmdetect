@@ -1,40 +1,65 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2024 CyberHotline - Mohab Gabber
+
 package main
 
 import (
+	"context"
 	"flag"
+	"fmt"
+	"io"
+	"os"
+	"time"
 
-	de "github.com/mohabgabber/vmdetect/detection"
+	"github.com/mohabgabber/vmdetect/detection"
 )
 
 func main() {
-	var (
-		vbcheck bool
-		vmcheck bool
-		ancheck bool
-		all     bool
-	)
-	flag.BoolVar(&vbcheck, "vbchk", false, "Check VirtualBox Artifacts")
-	flag.BoolVar(&vmcheck, "vmchk", false, "Check VMware Artifacts")
-	flag.BoolVar(&ancheck, "anchk", false, "Check For Analysis Tools and Artifacts")
-	flag.BoolVar(&all, "all", false, "Perform All Available Checks")
-	flag.Parse()
-	de.IsVM(vbcheck, vmcheck, ancheck, all)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-/*
-VMDetect, a go script to discover virtual environments
-Copyright (C) 2024  CyberHotline - Mohab Gabber
+func run(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("vmdetect", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	format := flags.String("format", "table", "output format: table or json")
+	virtualBox := flags.Bool("vbchk", false, "limit guest signature checks to VirtualBox")
+	vmware := flags.Bool("vmchk", false, "limit guest signature checks to VMware")
+	all := flags.Bool("all", false, "check all bundled guest signatures (default)")
+	if err := flags.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if flags.NArg() > 0 || (*format != "table" && *format != "json") {
+		fmt.Fprintln(stderr, "Usage: vmdetect [-format table|json] [-vbchk] [-vmchk]")
+		return 2
+	}
 
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-*/
+	rules, err := detection.Rules()
+	if err != nil {
+		fmt.Fprintln(stderr, "Cannot read bundled guest signature rules:", err)
+		return 1
+	}
+	if !*all && (*virtualBox || *vmware) {
+		selected := make([]detection.Rule, 0, 2)
+		for _, rule := range rules {
+			if (rule.Name == "VirtualBox" && *virtualBox) || (rule.Name == "VMware" && *vmware) {
+				selected = append(selected, rule)
+			}
+		}
+		rules = selected
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	system, collectErr := detection.Collect(ctx)
+	if err := detection.Print(stdout, detection.Evaluate(system, rules), *format); err != nil {
+		fmt.Fprintln(stderr, "Write report:", err)
+		return 1
+	}
+	if collectErr != nil {
+		fmt.Fprintln(stderr, collectErr)
+		return 1
+	}
+	return 0
+}

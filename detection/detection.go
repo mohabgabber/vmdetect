@@ -1,178 +1,100 @@
-/*
-VMDetect, a go script to discover virtual environments
-Copyright (C) 2024  CyberHotline - Mohab Gabber
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2024 CyberHotline - Mohab Gabber
 
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-GNU General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-*/
 package detection
 
 import (
+	"encoding/json"
 	"fmt"
-	"sync"
+	"io"
+	"strings"
+	"text/tabwriter"
 )
 
-// The wait group is used to make sure execution does not end before all routines have finished executing
-var G sync.WaitGroup
+type Status string
 
-// buffered channels that will receive the results of the various checks performed against the machine
-var VB = make(chan bool, 100) // VirtualBox
-var VM = make(chan bool, 100) // VMware
-var AN = make(chan bool, 100) // Analyst
+const (
+	Observed    Status = "Observed"
+	Absent      Status = "Absent"
+	Unavailable Status = "Unavailable"
+)
 
-// IsVM the function that starts the checks
-func IsVM(vbcheck, vmcheck, ancheck, all bool) {
-	// Loading json data into the S instance
-	S.LoadJson()
-
-	// Start Check
-	if vbcheck {
-		VboxCheck()
-	}
-	if vmcheck {
-		VmwareCheck()
-	}
-	if ancheck {
-		AnalystCheck()
-	}
-	if all {
-		VboxCheck()
-		VmwareCheck()
-		AnalystCheck()
-	}
-	go func() {
-		G.Wait()
-		close(VB)
-		close(VM)
-		close(AN)
-	}()
-	enumResults()
+type Evidence struct {
+	Signal string `json:"signal"`
+	Status Status `json:"status"`
+	Note   string `json:"note"`
 }
 
-// VboxCheck starts the check for virtualbox artefacts. Uses for loops with go routines.
-func VboxCheck() {
-	for _, c := range S.Vbox.Files {
-		G.Add(1)
-		go FileAccessible(c, VB)
-	}
-	for _, c := range S.Vbox.Processes {
-		G.Add(1)
-		go ProcessEnum(c, VB)
-	}
-	for _, c := range S.Vbox.Services {
-		G.Add(1)
-		go ServiceEnum(c, VB)
-	}
-	for _, c := range S.Vbox.RegistryKeys {
-		G.Add(1)
-		go QueryReg(c.Hive, c.RegPath, c.RegKey, c.RegValue, VB)
-	}
-	for _, c := range S.Vbox.Mac {
-		G.Add(1)
-		go CheckMacAddr(c, VB)
-	}
+type Report struct {
+	Schema   int        `json:"schema"`
+	Summary  string     `json:"summary"`
+	Evidence []Evidence `json:"evidence"`
 }
 
-// VmwareCheck runs the check for vmware artefacts. Uses for loops with go routines.
-func VmwareCheck() {
-	for _, c := range S.Vmware.Files {
-		G.Add(1)
-		go FileAccessible(c, VM)
-	}
-	for _, c := range S.Vmware.Processes {
-		G.Add(1)
-		go ProcessEnum(c, VM)
-	}
-	for _, c := range S.Vmware.Services {
-		G.Add(1)
-		go ServiceEnum(c, VM)
-	}
-	for _, c := range S.Vmware.RegistryKeys {
-		G.Add(1)
-		go QueryReg(c.Hive, c.RegPath, c.RegKey, c.RegValue, VM)
-	}
-	for _, c := range S.Vmware.Mac {
-		G.Add(1)
-		go CheckMacAddr(c, VM)
-	}
+type ComputerSystem struct {
+	Manufacturer      string
+	Model             string
+	HypervisorPresent *bool
 }
 
-func AnalystCheck() {
-	for _, c := range S.Analyst.Files {
-		G.Add(1)
-		go FileAccessible(c, AN)
-	}
-	for _, c := range S.Analyst.Processes {
-		G.Add(1)
-		go ProcessEnum(c, AN)
-	}
-	for _, c := range S.Analyst.Services {
-		G.Add(1)
-		go ServiceEnum(c, AN)
-	}
-	for _, c := range S.Analyst.RegistryKeys {
-		G.Add(1)
-		go QueryReg(c.Hive, c.RegPath, c.RegKey, c.RegValue, AN)
-	}
-	for _, c := range S.Analyst.Mac {
-		G.Add(1)
-		go CheckMacAddr(c, AN)
-	}
-}
-
-// enumResults counts all successful checks and prints the final verdict.
-func enumResults() {
-	vbno, vmno, anno := S.countChecks()
-	var (
-		vbco int
-		vmco int
-		anco int
-	)
-	for i := range VB {
-		if i {
-			vbco++
-		}
-	}
-	for i := range VM {
-		if i {
-			vmco++
-		}
-	}
-	for i := range AN {
-		if i {
-			anco++
-		}
-	}
-	LogWriter(fmt.Sprintf("Results:\n%d of %d\tsuccessful virtualbox checks\n%d of %d\tsuccessful vmware checks\n%d of %d\tsuccessful analyst environment checks", vbco, vbno, vmco, vmno, anco, anno))
-	if calculateScore(vbco, vbno, 30) {
-		verdictPrint("VM - VirtualBox")
-	} else if calculateScore(vmco, vmno, 30) {
-		verdictPrint("VM - VMware")
+func Evaluate(system ComputerSystem, rules []Rule) Report {
+	report := Report{Schema: 1, Summary: "No supported virtual-machine signature observed"}
+	if system.HypervisorPresent == nil {
+		report.Evidence = append(report.Evidence, Evidence{
+			"Hypervisor present", Unavailable, "Windows did not return this field",
+		})
+	} else if *system.HypervisorPresent {
+		report.Summary = "Hypervisor reported by Windows; guest status is uncertain"
+		report.Evidence = append(report.Evidence, Evidence{
+			"Hypervisor present", Observed, "Can also occur on a physical Windows host",
+		})
 	} else {
-		verdictPrint("Not VM")
+		report.Evidence = append(report.Evidence, Evidence{
+			"Hypervisor present", Absent, "Windows reported no running hypervisor",
+		})
 	}
-	if calculateScore(anco, anno, 20) {
-		verdictPrint("Sandbox - Analysis Tools Detected")
+
+	identity := strings.ToLower(strings.TrimSpace(system.Manufacturer + " " + system.Model))
+	if identity == "" {
+		report.Summary = "Insufficient Windows inventory to determine guest status"
 	}
+
+	for _, rule := range rules {
+		evidence := Evidence{rule.Name + " guest signature", Absent, "No matching inventory label"}
+		if identity == "" {
+			evidence.Status = Unavailable
+			evidence.Note = "Manufacturer and model are unavailable"
+		}
+		for _, label := range rule.Labels {
+			if strings.Contains(identity, label) {
+				evidence.Status = Observed
+				evidence.Note = "Matches a supported manufacturer or model label"
+				report.Summary = "Virtual-machine inventory signature: " + rule.Name
+				break
+			}
+		}
+		report.Evidence = append(report.Evidence, evidence)
+	}
+	return report
 }
 
-// calculateScore calculates if the checks of a specific kind are more than 30% successful
-func calculateScore(success, total, percentage int) bool {
-	return float64(success) >= (float64(percentage)/100.0)*float64(total)
-}
-
-// verdictPrint Prints the final verdict on the machine, "VM - VirtualBox", "VM - VMware", or "Not VM".
-func verdictPrint(text string) {
-	LogWriter(fmt.Sprintf("Verdict: %s", text))
-	fmt.Printf("Verdict: %s", text)
+func Print(w io.Writer, report Report, format string) error {
+	switch format {
+	case "json":
+		encoder := json.NewEncoder(w)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(report)
+	case "table":
+		if _, err := fmt.Fprintf(w, "VMDetect · Windows virtualization inventory\n\n%s\n\n", report.Summary); err != nil {
+			return err
+		}
+		table := tabwriter.NewWriter(w, 0, 4, 3, ' ', 0)
+		fmt.Fprintln(table, "SIGNAL\tSTATUS\tEVIDENCE")
+		for _, check := range report.Evidence {
+			fmt.Fprintf(table, "%s\t%s\t%s\n", check.Signal, check.Status, check.Note)
+		}
+		return table.Flush()
+	default:
+		return fmt.Errorf("format must be table or json")
+	}
 }

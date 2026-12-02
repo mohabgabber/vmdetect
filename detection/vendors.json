@@ -1,0 +1,7 @@
+[
+  {"name": "VirtualBox", "labels": ["virtualbox"]},
+  {"name": "VMware", "labels": ["vmware"]},
+  {"name": "Hyper-V", "labels": ["microsoft corporation virtual machine"]},
+  {"name": "QEMU/KVM", "labels": ["qemu", "kvm"]},
+  {"name": "Parallels", "labels": ["parallels"]}
+]

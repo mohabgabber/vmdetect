@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "summary": "Hypervisor reported by Windows; guest status is uncertain",
+  "evidence": [
+    {
+      "signal": "Hypervisor present",
+      "status": "Observed",
+      "note": "Can also occur on a physical Windows host"
+    },
+    {
+      "signal": "VirtualBox guest signature",
+      "status": "Absent",
+      "note": "No matching inventory label"
+    },
+    {
+      "signal": "VMware guest signature",
+      "status": "Absent",
+      "note": "No matching inventory label"
+    },
+    {
+      "signal": "Hyper-V guest signature",
+      "status": "Absent",
+      "note": "No matching inventory label"
+    },
+    {
+      "signal": "QEMU/KVM guest signature",
+      "status": "Absent",
+      "note": "No matching inventory label"
+    },
+    {
+      "signal": "Parallels guest signature",
+      "status": "Absent",
+      "note": "No matching inventory label"
+    }
+  ]
+}
